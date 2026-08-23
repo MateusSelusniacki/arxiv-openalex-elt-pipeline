@@ -30,4 +30,6 @@ RUN pip install --no-cache-dir \
 
 # Our own extraction/loading package, importable as `elt.*` from DAGs.
 ENV PYTHONPATH=/opt/airflow/src
-ENV PATH="/opt/dbt_venv/bin:${PATH}"
+# Appended, not prepended: `python`/`pip` must still resolve to Airflow's
+# own environment by default. Only `dbt` itself is unique to this venv.
+ENV PATH="${PATH}:/opt/dbt_venv/bin"
