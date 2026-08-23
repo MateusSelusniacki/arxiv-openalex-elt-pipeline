@@ -1,0 +1,6 @@
+# Host-side / CI dependencies for running the unit and integration test
+# suite against src/elt. Deliberately separate from requirements.txt (which
+# only needs to satisfy the Airflow container) so running `pytest` never
+# requires building or running the Airflow image.
+-r requirements.txt
+pytest==8.3.4

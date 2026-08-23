@@ -1,0 +1,44 @@
+# --- secrets / env ---
+.env
+*.env
+!.env.example
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+*.log
+
+# --- dbt ---
+dbt/arxiv_dw/target/
+dbt/arxiv_dw/dbt_packages/
+dbt/arxiv_dw/logs/
+dbt/arxiv_dw/profiles.yml
+
+# --- Airflow runtime ---
+logs/*
+!logs/.gitkeep
+plugins/__pycache__/
+config/*
+!config/.gitkeep
+airflow.cfg
+airflow-webserver.pid
+standalone_admin_password.txt
+
+# --- raw data landing zone (never versioned, can be large) ---
+data/*
+!data/.gitkeep
+
+# --- IDE ---
+.idea/
+.vscode/
+*.swp
+
+# --- OS ---
+.DS_Store
+Thumbs.db

@@ -1,0 +1,6 @@
+# Extra Python dependencies installed into Airflow's own environment
+# (against Airflow's constraints file, see docker/airflow/Dockerfile).
+# dbt-postgres is installed separately into an isolated venv -- see the
+# Dockerfile comment for why.
+requests
+psycopg2-binary

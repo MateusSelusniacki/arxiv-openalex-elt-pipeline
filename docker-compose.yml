@@ -1,0 +1,187 @@
+# Local orchestration + warehouse stack for the arXiv/OpenAlex ELT pipeline.
+#
+# Adapted from Airflow's official reference docker-compose.yaml
+# (https://airflow.apache.org/docs/apache-airflow/3.3.1/docker-compose.yaml),
+# stripped down to LocalExecutor (no Redis/Celery — this is a single small
+# batch DAG, not a high-throughput multi-tenant deployment) and extended with
+# a second, independent Postgres instance for the analytics warehouse.
+# See ARCHITECTURE.md for why the two databases are kept separate.
+#
+# WARNING: this configuration is for local/portfolio use. It is not a
+# production deployment (single scheduler, no TLS, default-looking secrets
+# unless you edit .env).
+---
+x-airflow-common:
+  &airflow-common
+  build:
+    context: .
+    dockerfile: docker/airflow/Dockerfile
+  image: arxiv-elt-airflow:local
+  env_file:
+    - .env
+  environment:
+    &airflow-common-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__CORE__AUTH_MANAGER: airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${AIRFLOW_PG_USER:-airflow}:${AIRFLOW_PG_PASSWORD:-airflow}@postgres-airflow/${AIRFLOW_PG_DB:-airflow}
+    AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW__CORE__FERNET_KEY}
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: 'true'
+    AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
+    AIRFLOW__CORE__EXECUTION_API_SERVER_URL: 'http://airflow-apiserver:8080/execution/'
+    AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW__API_AUTH__JWT_SECRET}
+    AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: 'true'
+    AIRFLOW_CONFIG: '/opt/airflow/config/airflow.cfg'
+    # --- consumed by our DAG / src/elt package, not by Airflow itself ---
+    WAREHOUSE_PG_HOST: postgres-warehouse
+    WAREHOUSE_PG_PORT: 5432
+    WAREHOUSE_PG_USER: ${WAREHOUSE_PG_USER:-warehouse}
+    WAREHOUSE_PG_PASSWORD: ${WAREHOUSE_PG_PASSWORD:-warehouse}
+    WAREHOUSE_PG_DB: ${WAREHOUSE_PG_DB:-warehouse}
+    ARXIV_CATEGORIES: ${ARXIV_CATEGORIES:-cs.CL,cs.AI,cs.LG,cs.IR}
+    ARXIV_BACKFILL_LOOKBACK_MONTHS: ${ARXIV_BACKFILL_LOOKBACK_MONTHS:-6}
+    ARXIV_API_BASE_URL: ${ARXIV_API_BASE_URL:-http://export.arxiv.org/api/query}
+    ARXIV_PAGE_SIZE: ${ARXIV_PAGE_SIZE:-1000}
+    ARXIV_REQUEST_DELAY_SECONDS: ${ARXIV_REQUEST_DELAY_SECONDS:-3}
+    OPENALEX_API_BASE_URL: ${OPENALEX_API_BASE_URL:-https://api.openalex.org}
+    OPENALEX_MAILTO: ${OPENALEX_MAILTO:-}
+    OPENALEX_BATCH_SIZE: ${OPENALEX_BATCH_SIZE:-50}
+    OPENALEX_REQUESTS_PER_SECOND: ${OPENALEX_REQUESTS_PER_SECOND:-8}
+    RAW_DATA_DIR: ${RAW_DATA_DIR:-/opt/airflow/data/raw}
+    DBT_PROJECT_DIR: /opt/airflow/dbt/arxiv_dw
+    DBT_PROFILES_DIR: /opt/airflow/dbt/arxiv_dw
+  volumes:
+    - ${AIRFLOW_PROJ_DIR:-.}/dags:/opt/airflow/dags
+    - ${AIRFLOW_PROJ_DIR:-.}/logs:/opt/airflow/logs
+    - ${AIRFLOW_PROJ_DIR:-.}/config:/opt/airflow/config
+    - ${AIRFLOW_PROJ_DIR:-.}/plugins:/opt/airflow/plugins
+    - ${AIRFLOW_PROJ_DIR:-.}/src:/opt/airflow/src
+    - ${AIRFLOW_PROJ_DIR:-.}/dbt:/opt/airflow/dbt
+    - ${AIRFLOW_PROJ_DIR:-.}/data:/opt/airflow/data
+  user: "${AIRFLOW_UID:-50000}:0"
+  depends_on:
+    &airflow-common-depends-on
+    postgres-airflow:
+      condition: service_healthy
+    postgres-warehouse:
+      condition: service_healthy
+
+services:
+  postgres-airflow:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: ${AIRFLOW_PG_USER:-airflow}
+      POSTGRES_PASSWORD: ${AIRFLOW_PG_PASSWORD:-airflow}
+      POSTGRES_DB: ${AIRFLOW_PG_DB:-airflow}
+    volumes:
+      - airflow-pg-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "${AIRFLOW_PG_USER:-airflow}"]
+      interval: 10s
+      retries: 5
+      start_period: 5s
+    restart: always
+
+  # Independent analytics warehouse: raw landing tables + dbt's
+  # staging/intermediate/marts schemas. Never touched by Airflow's own
+  # scheduler/metadata bookkeeping.
+  postgres-warehouse:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: ${WAREHOUSE_PG_USER:-warehouse}
+      POSTGRES_PASSWORD: ${WAREHOUSE_PG_PASSWORD:-warehouse}
+      POSTGRES_DB: ${WAREHOUSE_PG_DB:-warehouse}
+    ports:
+      - "${WAREHOUSE_PG_HOST_PORT:-5433}:5432"
+    volumes:
+      - warehouse-pg-data:/var/lib/postgresql/data
+      - ./sql:/docker-entrypoint-initdb.d
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "${WAREHOUSE_PG_USER:-warehouse}"]
+      interval: 10s
+      retries: 5
+      start_period: 5s
+    restart: always
+
+  airflow-apiserver:
+    <<: *airflow-common
+    command: api-server
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/api/v2/monitor/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: always
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-scheduler:
+    <<: *airflow-common
+    command: scheduler
+    healthcheck:
+      test: ["CMD-SHELL", 'airflow jobs check --job-type SchedulerJob --hostname "$${HOSTNAME}"']
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: always
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-dag-processor:
+    <<: *airflow-common
+    command: dag-processor
+    healthcheck:
+      test: ["CMD-SHELL", 'airflow jobs check --job-type DagProcessorJob --hostname "$${HOSTNAME}"']
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: always
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-init:
+    <<: *airflow-common
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        mkdir -v -p /opt/airflow/{logs,dags,plugins,config}
+        echo "Airflow version:"
+        /entrypoint airflow version
+        /entrypoint airflow config list >/dev/null
+        chown -R "${AIRFLOW_UID:-50000}:0" /opt/airflow/
+    environment:
+      <<: *airflow-common-env
+      _AIRFLOW_DB_MIGRATE: 'true'
+      _AIRFLOW_WWW_USER_CREATE: 'true'
+      _AIRFLOW_WWW_USER_USERNAME: ${_AIRFLOW_WWW_USER_USERNAME:-airflow}
+      _AIRFLOW_WWW_USER_PASSWORD: ${_AIRFLOW_WWW_USER_PASSWORD:-airflow}
+    user: "0:0"
+
+  airflow-cli:
+    <<: *airflow-common
+    profiles:
+      - debug
+    environment:
+      <<: *airflow-common-env
+      CONNECTION_CHECK_MAX_COUNT: "0"
+    command:
+      - bash
+      - -c
+      - airflow
+    depends_on:
+      <<: *airflow-common-depends-on
+
+volumes:
+  airflow-pg-data:
+  warehouse-pg-data:
