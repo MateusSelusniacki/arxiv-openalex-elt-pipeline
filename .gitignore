@@ -34,9 +34,10 @@ standalone_admin_password.txt
 data/*
 !data/.gitkeep
 
-# --- IDE ---
+# --- IDE / tooling ---
 .idea/
 .vscode/
+.claude/
 *.swp
 
 # --- OS ---

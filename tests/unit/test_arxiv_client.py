@@ -1,6 +1,12 @@
-from datetime import date
+from datetime import date, timedelta
 
-from elt.arxiv_client import fetch_papers, month_windows, parse_feed
+from elt.arxiv_client import (
+    _bisect_date_range,
+    fetch_papers,
+    month_windows,
+    parse_feed,
+    safe_windows,
+)
 from elt.config import ArxivConfig
 from tests.conftest import FakeResponse, FakeSession
 
@@ -104,20 +110,65 @@ def _single_entry_feed(total: int, arxiv_id: str) -> str:
     </feed>"""
 
 
+def test_bisect_date_range_splits_in_half():
+    assert _bisect_date_range(date(2026, 1, 1), date(2026, 1, 10)) == (
+        (date(2026, 1, 1), date(2026, 1, 5)),
+        (date(2026, 1, 6), date(2026, 1, 10)),
+    )
+
+
+def test_bisect_date_range_returns_none_for_a_single_day():
+    assert _bisect_date_range(date(2026, 1, 1), date(2026, 1, 1)) is None
+
+
+def test_safe_windows_probes_and_does_not_split_when_under_threshold(monkeypatch):
+    monkeypatch.setattr("elt.arxiv_client.time.sleep", lambda s: None)
+    probe = _single_entry_feed(total=50, arxiv_id="x")
+    session = FakeSession([FakeResponse(text=probe)])
+    config = ArxivConfig(safe_max_results_per_window=5000, request_delay_seconds=0)
+
+    windows = list(safe_windows(config, date(2026, 1, 1), date(2026, 1, 31), session=session))
+
+    assert windows == [(date(2026, 1, 1), date(2026, 1, 31))]
+    assert len(session.calls) == 1  # only the probe -- no fetching of actual results here
+    assert session.calls[0]["params"]["max_results"] == 1
+
+
+def test_safe_windows_bisects_when_over_threshold(monkeypatch):
+    monkeypatch.setattr("elt.arxiv_client.time.sleep", lambda s: None)
+    # First probe (whole month): over threshold -> split in two.
+    # Second probe (first half): under threshold -> keep as-is.
+    # Third probe (second half): under threshold -> keep as-is.
+    over = _single_entry_feed(total=9000, arxiv_id="x")
+    under = _single_entry_feed(total=100, arxiv_id="x")
+    session = FakeSession([FakeResponse(text=over), FakeResponse(text=under), FakeResponse(text=under)])
+    config = ArxivConfig(safe_max_results_per_window=5000, request_delay_seconds=0)
+
+    windows = list(safe_windows(config, date(2026, 1, 1), date(2026, 1, 31), session=session))
+
+    assert len(windows) == 2
+    assert windows[0][1] + timedelta(days=1) == windows[1][0]  # contiguous, no gap/overlap
+    assert windows[0][0] == date(2026, 1, 1)
+    assert windows[1][1] == date(2026, 1, 31)
+    assert len(session.calls) == 3
+
+
 def test_fetch_papers_paginates_within_a_window_and_sleeps_between_calls(monkeypatch):
     sleeps: list[float] = []
     monkeypatch.setattr("elt.arxiv_client.time.sleep", lambda s: sleeps.append(s))
 
+    probe = _single_entry_feed(total=2, arxiv_id="2601.00001")
     page1 = _single_entry_feed(total=2, arxiv_id="2601.00001")
     page2 = _single_entry_feed(total=2, arxiv_id="2601.00002")
-    session = FakeSession([FakeResponse(text=page1), FakeResponse(text=page2)])
+    session = FakeSession([FakeResponse(text=probe), FakeResponse(text=page1), FakeResponse(text=page2)])
     config = ArxivConfig(page_size=1, request_delay_seconds=0)
 
     papers = list(fetch_papers(config, date(2026, 1, 1), date(2026, 1, 31), session=session))
 
     assert [p.arxiv_id for p in papers] == ["2601.00001", "2601.00002"]
-    assert len(session.calls) == 2
-    assert session.calls[0]["params"]["start"] == 0
-    assert session.calls[0]["params"]["max_results"] == 1
-    assert session.calls[1]["params"]["start"] == 1
-    assert sleeps == [0, 0]
+    assert len(session.calls) == 3
+    assert session.calls[0]["params"]["max_results"] == 1  # the safe_windows probe
+    assert session.calls[1]["params"]["start"] == 0
+    assert session.calls[1]["params"]["max_results"] == 1  # page_size=1 in this test config
+    assert session.calls[2]["params"]["start"] == 1
+    assert sleeps == [0, 0, 0]

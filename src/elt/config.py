@@ -37,6 +37,15 @@ class ArxivConfig:
     # Hard cap documented by the arXiv API: a single search_query cannot be
     # paginated past start + max_results = 30000.
     max_results_per_query: int = 30_000
+    # NOT a documented limit -- discovered by hand while building this
+    # extractor: a broad combined-category OR query reliably returns HTTP 500
+    # once `start` gets near ~10,000, well under the documented 30,000 cap.
+    # Any date window whose total result count exceeds this is bisected
+    # further (see arxiv_client.safe_windows) so no single query's pagination
+    # ever has to reach that depth.
+    safe_max_results_per_window: int = field(default_factory=lambda: int(
+        os.environ.get("ARXIV_SAFE_MAX_RESULTS_PER_WINDOW", "5000")
+    ))
 
 
 @dataclass(frozen=True)

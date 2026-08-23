@@ -4,10 +4,17 @@ import json
 
 
 class FakeResponse:
-    def __init__(self, text: str = "", json_body: dict | None = None, status_code: int = 200):
+    def __init__(
+        self,
+        text: str = "",
+        json_body: dict | None = None,
+        status_code: int = 200,
+        headers: dict | None = None,
+    ):
         self.text = text
         self._json_body = json_body
         self.status_code = status_code
+        self.headers = headers or {}
 
     def raise_for_status(self):
         if self.status_code >= 400:

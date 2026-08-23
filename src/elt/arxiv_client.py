@@ -165,13 +165,14 @@ def fetch_page(
     start: int,
     session: requests.Session | None = None,
     max_attempts: int = 3,
+    max_results: int | None = None,
 ) -> str:
     """Fetch one page of results, retrying transient failures with backoff."""
     http = session or requests
     params = {
         "search_query": search_query,
         "start": start,
-        "max_results": config.page_size,
+        "max_results": config.page_size if max_results is None else max_results,
         "sortBy": "submittedDate",
         "sortOrder": "ascending",
     }
@@ -188,6 +189,60 @@ def fetch_page(
     raise RuntimeError(f"arXiv request failed after {max_attempts} attempts") from last_error
 
 
+def _count_results(config: ArxivConfig, search_query: str, session: requests.Session | None) -> int:
+    """Cheap probe: how many results does this query match, without fetching them."""
+    xml_text = fetch_page(config, search_query, start=0, session=session, max_results=1)
+    time.sleep(config.request_delay_seconds)
+    total_results, _ = parse_feed(xml_text)
+    return total_results
+
+
+def _bisect_date_range(window_start: date, window_end: date) -> tuple[tuple[date, date], tuple[date, date]] | None:
+    if window_start >= window_end:
+        return None
+    midpoint = window_start + (window_end - window_start) // 2
+    return (window_start, midpoint), (midpoint + timedelta(days=1), window_end)
+
+
+def safe_windows(
+    config: ArxivConfig,
+    start_date: date,
+    end_date: date,
+    session: requests.Session | None = None,
+) -> Iterator[tuple[date, date]]:
+    """Calendar-month windows, further bisected wherever a month's own result
+    count would force pagination past the offset arXiv's API breaks at.
+
+    See ArxivConfig.safe_max_results_per_window for why this exists: a
+    fixed one-month chunk is not always safe on its own (a busy month for
+    these categories can exceed the threshold), so each month is probed and
+    recursively split in half by date range until every leaf window's
+    result count is comfortably paginable.
+    """
+    for month_start, month_end in month_windows(start_date, end_date):
+        yield from _safe_subwindows(config, month_start, month_end, session)
+
+
+def _safe_subwindows(
+    config: ArxivConfig,
+    window_start: date,
+    window_end: date,
+    session: requests.Session | None,
+) -> Iterator[tuple[date, date]]:
+    search_query = _build_search_query(config.categories, window_start, window_end)
+    total = _count_results(config, search_query, session)
+    split = _bisect_date_range(window_start, window_end)
+    if total <= config.safe_max_results_per_window or split is None:
+        yield window_start, window_end
+        return
+    logger.info(
+        "Window %s..%s has %d results (> safe threshold %d) -- splitting further",
+        window_start, window_end, total, config.safe_max_results_per_window,
+    )
+    for sub_start, sub_end in split:
+        yield from _safe_subwindows(config, sub_start, sub_end, session)
+
+
 def fetch_papers(
     config: ArxivConfig,
     start_date: date,
@@ -196,10 +251,13 @@ def fetch_papers(
 ) -> Iterator[ArxivPaper]:
     """Yield every paper submitted in [start_date, end_date] across configured categories.
 
-    Chunks by calendar month to stay well under arXiv's 30,000-result-per-query
-    cap and sleeps `request_delay_seconds` between every HTTP call.
+    Chunks by calendar month (further bisected by safe_windows wherever
+    needed) to stay well clear of both arXiv's documented 30,000-result
+    pagination cap and an undocumented deep-pagination failure mode
+    observed in practice -- see safe_windows. Sleeps `request_delay_seconds`
+    between every HTTP call, including the count probes safe_windows issues.
     """
-    for window_start, window_end in month_windows(start_date, end_date):
+    for window_start, window_end in safe_windows(config, start_date, end_date, session=session):
         search_query = _build_search_query(config.categories, window_start, window_end)
         start = 0
         seen_in_window = 0

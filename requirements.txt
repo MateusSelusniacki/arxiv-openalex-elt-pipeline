@@ -4,3 +4,4 @@
 # Dockerfile comment for why.
 requests
 psycopg2-binary
+pytest
