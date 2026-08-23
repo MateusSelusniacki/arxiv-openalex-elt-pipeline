@@ -1,0 +1,59 @@
+version: 2
+
+sources:
+  - name: raw
+    description: >
+      Landing tables written directly by the Python extraction/loading tasks
+      (see src/elt/db.py). Each row's `payload` column is the API response
+      for that record, kept close to verbatim; staging models below do all
+      the JSON-to-relational unpacking. Not owned by dbt -- created once by
+      sql/001_init_raw_schema.sql when the warehouse container first boots.
+    schema: raw
+    tables:
+      - name: arxiv_papers
+        description: One row per paper returned by the arXiv API, keyed by arXiv ID.
+        loaded_at_field: ingested_at
+        columns:
+          - name: arxiv_id
+            description: arXiv identifier without version suffix, e.g. "2301.00001".
+            data_tests:
+              - unique
+              - not_null
+          - name: submitted_date
+            description: Date the first version of the paper was submitted to arXiv.
+            data_tests:
+              - not_null
+          - name: payload
+            description: Full parsed Atom entry for this paper (title, abstract, authors, categories, ...).
+            data_tests:
+              - not_null
+
+      - name: openalex_works
+        description: >
+          One row per arXiv paper successfully matched to an OpenAlex work
+          (see src/elt/openalex_client.py for the DOI-based matching
+          strategy). Papers with no OpenAlex match yet simply have no row
+          here -- not every row in arxiv_papers has a counterpart.
+        loaded_at_field: ingested_at
+        columns:
+          - name: arxiv_id
+            description: Same arXiv identifier as raw.arxiv_papers.arxiv_id.
+            data_tests:
+              - unique
+              - not_null
+              - relationships:
+                  arguments:
+                    to: source('raw', 'arxiv_papers')
+                    field: arxiv_id
+          - name: payload
+            description: Full OpenAlex Work object for this paper.
+            data_tests:
+              - not_null
+
+      - name: etl_watermark
+        description: Incremental extraction bookmarks, one row per source (e.g. "arxiv").
+        columns:
+          - name: source
+            data_tests:
+              - unique
+              - not_null

@@ -1,0 +1,18 @@
+# Committed deliberately: no secrets here, only env_var() references that
+# resolve at runtime from the same environment variables the extraction
+# tasks use (see .env.example). Points at localhost:5433 by default so a
+# host-side `dbt run` (outside Docker) works against the warehouse's
+# published port; inside the Airflow containers, WAREHOUSE_PG_HOST is set
+# to the postgres-warehouse service name instead.
+arxiv_dw:
+  target: dev
+  outputs:
+    dev:
+      type: postgres
+      host: "{{ env_var('WAREHOUSE_PG_HOST', 'localhost') }}"
+      port: "{{ env_var('WAREHOUSE_PG_PORT', '5433') | as_number }}"
+      user: "{{ env_var('WAREHOUSE_PG_USER', 'warehouse') }}"
+      password: "{{ env_var('WAREHOUSE_PG_PASSWORD', 'warehouse') }}"
+      dbname: "{{ env_var('WAREHOUSE_PG_DB', 'warehouse') }}"
+      schema: staging
+      threads: 4

@@ -18,7 +18,7 @@ venv/
 dbt/arxiv_dw/target/
 dbt/arxiv_dw/dbt_packages/
 dbt/arxiv_dw/logs/
-dbt/arxiv_dw/profiles.yml
+dbt/arxiv_dw/.user.yml
 
 # --- Airflow runtime ---
 logs/*

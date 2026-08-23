@@ -1,0 +1,66 @@
+version: 2
+
+models:
+  - name: stg_arxiv__papers
+    description: One row per arXiv paper, JSON payload unpacked into typed columns.
+    columns:
+      - name: arxiv_id
+        description: arXiv identifier without version suffix.
+        data_tests:
+          - unique
+          - not_null
+      - name: title
+        data_tests:
+          - not_null
+      - name: submitted_date
+        data_tests:
+          - not_null
+      - name: primary_category
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ["cs.CL", "cs.AI", "cs.LG", "cs.IR"]
+              config:
+                severity: warn
+                # A paper's primary category can legitimately be outside our
+                # target set (e.g. primary cs.CV, cross-listed into cs.CL) --
+                # we filter on categories containing one of our targets, not
+                # on primary_category alone. Warn rather than fail so an
+                # expected, understood pattern doesn't block the DAG.
+      - name: arxiv_doi
+        description: Constructed 10.48550/arXiv.<id> DOI used to join to OpenAlex.
+        data_tests:
+          - unique
+          - not_null
+
+  - name: stg_openalex__works
+    description: One row per OpenAlex-matched paper, JSON payload unpacked into typed columns.
+    columns:
+      - name: arxiv_id
+        data_tests:
+          - unique
+          - not_null
+      - name: cited_by_count
+        data_tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+      - name: publication_year
+        data_tests:
+          - not_null
+
+  - name: stg_openalex__authorships
+    description: One row per (paper, author) pair, unnested from OpenAlex authorships.
+    columns:
+      - name: arxiv_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_openalex__works')
+                field: arxiv_id
+      - name: author_order
+        data_tests:
+          - not_null
