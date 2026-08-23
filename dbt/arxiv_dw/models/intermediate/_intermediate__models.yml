@@ -1,0 +1,75 @@
+version: 2
+
+models:
+  - name: int_papers_enriched
+    description: >
+      One row per arXiv paper, left-joined to its OpenAlex enrichment when
+      one exists. `is_enriched = false` is expected and normal for very
+      recently submitted papers OpenAlex hasn't indexed yet.
+    columns:
+      - name: arxiv_id
+        data_tests:
+          - unique
+          - not_null
+      - name: title
+        data_tests:
+          - not_null
+      - name: is_enriched
+        data_tests:
+          - not_null
+      - name: cited_by_count
+        data_tests:
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+              config:
+                where: "is_enriched"
+
+  - name: int_paper_authors
+    description: One row per (paper, author), OpenAlex-sourced where available, arXiv-name fallback otherwise.
+    columns:
+      - name: arxiv_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('int_papers_enriched')
+                field: arxiv_id
+      - name: author_natural_key
+        data_tests:
+          - not_null
+      - name: author_order
+        data_tests:
+          - not_null
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns:
+              - arxiv_id
+              - author_order
+
+  - name: int_paper_citations_yearly
+    description: One row per (paper, year) of OpenAlex's counts_by_year -- the additive citations-over-time fact source.
+    columns:
+      - name: arxiv_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('int_papers_enriched')
+                field: arxiv_id
+      - name: citation_year
+        data_tests:
+          - not_null
+      - name: citations_in_year
+        data_tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns:
+              - arxiv_id
+              - citation_year

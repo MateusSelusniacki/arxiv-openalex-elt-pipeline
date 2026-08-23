@@ -1,0 +1,136 @@
+version: 2
+
+models:
+  - name: dim_paper
+    description: One row per arXiv paper. Descriptive attributes only -- see fact_paper_snapshot for measures.
+    columns:
+      - name: paper_sk
+        description: Surrogate key, hash of arxiv_id.
+        data_tests:
+          - unique
+          - not_null
+      - name: arxiv_id
+        data_tests:
+          - unique
+          - not_null
+      - name: venue_sk
+        description: FK to dim_venue.venue_sk. Null when OpenAlex hasn't linked a primary venue for this paper.
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_venue')
+                field: venue_sk
+              config:
+                where: "venue_sk is not null"
+
+  - name: dim_author
+    description: One row per distinct author (see int_paper_authors for the natural-key strategy and its limitations).
+    columns:
+      - name: author_sk
+        data_tests:
+          - unique
+          - not_null
+      - name: author_natural_key
+        data_tests:
+          - unique
+          - not_null
+      - name: paper_count
+        data_tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 1
+
+  - name: dim_venue
+    description: One row per distinct OpenAlex source (journal, conference, or repository such as arXiv itself).
+    columns:
+      - name: venue_sk
+        data_tests:
+          - unique
+          - not_null
+      - name: venue_natural_key
+        data_tests:
+          - unique
+          - not_null
+
+  - name: bridge_paper_author
+    description: Resolves the paper<->author many-to-many relationship.
+    columns:
+      - name: paper_sk
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_paper')
+                field: paper_sk
+      - name: author_sk
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_author')
+                field: author_sk
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns:
+              - paper_sk
+              - author_order
+
+  - name: fact_paper_snapshot
+    description: >
+      One row per paper as of the most recent dbt run. Current-state fact
+      (full-refresh table, not an append-only history) -- see
+      fact_paper_citations_yearly for a genuinely time-series-able measure.
+    columns:
+      - name: paper_sk
+        data_tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_paper')
+                field: paper_sk
+      - name: venue_sk
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_venue')
+                field: venue_sk
+              config:
+                where: "venue_sk is not null"
+      - name: cited_by_count
+        data_tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+      - name: author_count
+        data_tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+
+  - name: fact_paper_citations_yearly
+    description: One row per (paper, year) -- additive citations-in-year measure, safe to sum across papers or years.
+    columns:
+      - name: paper_sk
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_paper')
+                field: paper_sk
+      - name: citations_in_year
+        data_tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              arguments:
+                min_value: 0
+    data_tests:
+      - dbt_utils.unique_combination_of_columns:
+          arguments:
+            combination_of_columns:
+              - paper_sk
+              - citation_year
